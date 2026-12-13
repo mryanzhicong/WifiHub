@@ -1,0 +1,144 @@
+using System;
+using System.Windows;
+using System.Windows.Controls;
+
+internal sealed partial class Dashboard
+{
+    internal static void Verify(){
+        new Dashboard(new Settings{Theme=1},new Metrics(null),null).VerifyWindow();
+    }
+
+    void VerifyWindow(){
+        VerifyStatusIcons();
+        foreach(string view in new[]{"log","home"}){
+            SwitchView(view);
+            LayoutContent(864,518);
+        }
+        if(C<Image>("QrPreview").Source==null)throw new Exception("Initial QR preview");
+        settings.HideQr=true;UpdateQrPreview();
+        if(C<Image>("QrPreview").Source!=null || !Credentials().HideQr)throw new Exception("QR privacy");
+        settings.HideQr=false;UpdateQrPreview();
+        if(C<Image>("QrPreview").Source==null)throw new Exception("QR restore");
+        if(B("Save").Visibility!=Visibility.Collapsed)throw new Exception("Save button hidden when clean");
+        if(C<Grid>("NoteBar").Visibility!=Visibility.Collapsed)throw new Exception("NoteBar hidden when no selection");
+
+        string saved=settings.Ssid;
+        Box("Ssid").Text="NewHotspot";
+        if(B("Save").Visibility!=Visibility.Visible)throw new Exception("Save button shown when dirty");
+        Reveal();Box("Plain").Text="Draft4321";
+        SwitchView("log");
+        if(C<Border>("LogView").Visibility!=Visibility.Visible || Box("Plain").Visibility!=Visibility.Collapsed)
+            throw new Exception("Log switch");
+        SwitchView("home");
+        if(C<Grid>("HomeView").Visibility!=Visibility.Visible || Secret()!="Draft4321")
+            throw new Exception("Return home");
+        if(!Dirty||Credentials().Ssid!="NewHotspot")throw new Exception("SSID editing");
+        Box("Ssid").Text=saved;
+        Reveal();Box("Plain").Text="Test4321";Reveal();
+        if(Credentials().Password!="Test4321")throw new Exception("Password editing");
+
+        C<PasswordBox>("Secret").Password="short";
+        if(C<TextBlock>("QrErrorText").Visibility!=Visibility.Visible)throw new Exception("Invalid QR fallback");
+
+        C<PasswordBox>("Secret").Password=settings.Password;
+        if(C<StackPanel>("QrPreviewPanel").Visibility!=Visibility.Visible)throw new Exception("QR recovery");
+
+        settings.Theme=2;ApplyTheme();Render();
+        if(Secret()!=settings.Password || B("Restart").IsEnabled || !B("StartBtn").IsEnabled || B("StopBtn").IsEnabled)
+            throw new Exception("Stopped UI state");
+
+        activeName="Test";activeSecret=settings.Password;running=true;Render();
+        if(!B("Restart").IsEnabled || B("StartBtn").IsEnabled || !B("StopBtn").IsEnabled)
+            throw new Exception("Running UI state");
+
+        busy=true;Render();
+        if(B("StartBtn").IsEnabled || B("StopBtn").IsEnabled || B("Restart").IsEnabled)
+            throw new Exception("Transition lock");
+
+        busy=running=false;Render();
+        metrics.Devices.Add(new Peer{Name="测试手机",IP="192.168.137.2",Mac="02-00-00-00-00-02",State="近期可达",Duration="00:05:12"});
+        Render();Peers.Items.Refresh();Peers.SelectedIndex=0;
+        if(C<Grid>("NoteBar").Visibility!=Visibility.Visible || !B("SaveNote").IsEnabled || C<StackPanel>("EmptyPeers").Visibility==Visibility.Visible)
+            throw new Exception("Peer display");
+        Box("Note").Text="Mate 40";
+        B("SaveNote").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Render();
+        if(Peers.SelectedItem!=null || C<Grid>("NoteBar").Visibility!=Visibility.Collapsed || metrics.Devices[0].Name!="Mate 40")
+            throw new Exception("Save and close note");
+        Peers.SelectedIndex=0;
+        if(Box("Note").Text!="Mate 40")throw new Exception("Reopen saved note");
+        Box("Note").Text="草稿";
+        B("CancelNote").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if(Peers.SelectedItem!=null || C<Grid>("NoteBar").Visibility!=Visibility.Collapsed || metrics.Devices[0].Note!="Mate 40")
+            throw new Exception("Cancel note");
+
+        metrics.Devices.Add(new Peer{Name="手机",IP="192.168.137.3",Mac="02-00-00-00-00-03",State="已发现",Duration="00:04:11"});
+        metrics.Devices.Add(new Peer{Name="平板",IP="192.168.137.4",Mac="02-00-00-00-00-04",State="已发现",Duration="00:02:06"});
+        Peers.Items.Refresh();
+        Peers.SelectedIndex=0;
+        VerifyLayout(864,518,3);
+        VerifyLayout(804,460,2);
+
+        Log("自测日志写入成功");
+        ShowToast("自测提示");
+        if(C<Border>("Toast").Visibility!=Visibility.Visible)throw new Exception("Toast display");
+        ShowToast("");
+        w.UpdateLayout();
+    }
+
+    void VerifyStatusIcons(){
+        using(stoppedIcon=new StatusIcon(false))
+        using(runningIcon=new StatusIcon(true))
+        using(tray=new System.Windows.Forms.NotifyIcon()){
+            foreach(bool active in new[]{false,true,false}){
+                running=active;
+                UpdateStatusIcon();
+                var expected=active?runningIcon:stoppedIcon;
+                if(tray.Icon!=expected.Tray || w.Icon!=expected.Window)throw new Exception("Status icon switch");
+                if(expected.Window.PixelWidth!=256 || expected.Window.PixelHeight!=256 || tray.Icon.Width!=32)
+                    throw new Exception("Taskbar and tray icon sizes");
+                using(var bitmap=tray.Icon.ToBitmap()){
+                    var pixel=bitmap.GetPixel(16,5);
+                    if(pixel.A<240 || (pixel.G>pixel.R+60)!=active)throw new Exception("Status icon color");
+                }
+            }
+        }
+        tray=null;runningIcon=stoppedIcon=null;
+    }
+
+    void LayoutContent(int width,int height){
+        var root=(FrameworkElement)w.Content;
+        root.Measure(new Size(width,height));
+        root.Arrange(new Rect(0,0,width,height));
+        root.UpdateLayout();
+        Draw();
+        root.UpdateLayout();
+    }
+
+    void VerifyLayout(int width,int height,int rows){
+        LayoutContent(width,height);
+        var last=Peers.ItemContainerGenerator.ContainerFromIndex(rows-1) as FrameworkElement;
+        if(last==null || last.ActualHeight<=0 ||
+           last.TranslatePoint(new Point(0,last.ActualHeight),Peers).Y>Peers.ActualHeight+1)
+            throw new Exception("Device row clipped at "+width);
+        var plot=C<Grid>("Plot");
+        var bubble=C<Border>("Bubble");
+        if(plot.ActualWidth<1)throw new Exception("Plot is empty");
+        for(int i=0;i<sampleTimes.Length;i++){
+            sampleTimes[i]=DateTime.Today.AddSeconds(i);
+            down[i]=i*1000;
+            up[i]=i*50;
+        }
+        foreach(int i in new[]{0,32,59}){
+            InspectSample(plot.ActualWidth*i/59.0);
+            plot.UpdateLayout();
+            var left=Canvas.GetLeft(bubble);
+            if(left<0 || left+bubble.ActualWidth>plot.ActualWidth+1)
+                throw new Exception("Hover overflow");
+            if(C<TextBlock>("SampleTime").Text!=sampleTimes[i].ToString("HH:mm:ss") ||
+               C<TextBlock>("SampleDown").Text!="下载  "+Size(down[i])+"/s" ||
+               C<TextBlock>("SampleUp").Text!="上传  "+Size(up[i])+"/s")
+                throw new Exception("Incorrect hover sample");
+        }
+    }
+}
