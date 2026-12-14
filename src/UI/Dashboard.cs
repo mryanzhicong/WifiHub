@@ -114,6 +114,8 @@ internal sealed partial class Dashboard
         Check("Auto").IsChecked=settings.Auto;
         C<ComboBox>("Theme").SelectedIndex=settings.Theme;
         ApplyTheme();
+        InitTimerPicker();
+        UpdateShutdown();
 
         w.SourceInitialized+=(s,e)=>ApplyTitleBarTheme();
         w.Loaded+=(s,e)=>{ClampToWorkArea();DisableFocusVisuals(w);};
@@ -344,7 +346,7 @@ internal sealed partial class Dashboard
     }
 
     Settings Credentials(){
-        var next=new Settings{Ssid=Box("Ssid").Text,Password=Secret(),Login=settings.Login,Auto=settings.Auto,Tray=settings.Tray,Theme=settings.Theme,HideQr=settings.HideQr};
+        var next=new Settings{Ssid=Box("Ssid").Text,Password=Secret(),Login=settings.Login,Auto=settings.Auto,Tray=settings.Tray,Theme=settings.Theme,HideQr=settings.HideQr,ShutdownChoice=settings.ShutdownChoice};
         next.Validate();return next;
     }
 
@@ -452,6 +454,8 @@ internal sealed partial class Dashboard
         trayRestart=new Forms.ToolStripMenuItem("重启热点",null,(s,e)=>Safe(()=>Control("restart")));
         menu.Items.Add(trayToggle);menu.Items.Add(trayRestart);
         menu.Items.Add("扫码连接",null,(s,e)=>Safe(()=>{Show();ShowQr();}));
+        cancelTimer=menu.Items.Add("取消定时关机",null,(s,e)=>Safe(CancelShutdown));
+        cancelTimer.Visible=false;
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("退出并停止热点",null,(s,e)=>Quit());
         tray=new Forms.NotifyIcon{ContextMenuStrip=menu};
@@ -513,6 +517,7 @@ internal sealed partial class Dashboard
                 Hint(engine.Status);
                 ShowToast(op=="stop"?"热点已停止":op=="restart"?"热点已重启":"热点已开启");
             }catch(Exception ex){
+                if(stoppingForShutdown)CancelShutdown();
                 needsStop=engine.CleanupPending;Error(ex);
             }
             Sync();
@@ -549,11 +554,13 @@ internal sealed partial class Dashboard
 
     void Quit(){
         if(closed||closing)return;
+        if(plan!=null)CancelShutdown();
         closing=true;retry=DateTime.MaxValue;
         if(!busy){if(running||needsStop)Control("stop");else Close();}
     }
 
     public void EndSession(){
+        if(plan!=null)CancelShutdown();
         if(!closed && (running||needsStop||busy))try{Dispatch(engine.Stop).Wait(4500);}catch{}
         metrics.Dispose();
     }
@@ -562,6 +569,7 @@ internal sealed partial class Dashboard
 
     void Tick(){
         if(closed)return;
+        if(plan!=null)CheckShutdown(DateTime.UtcNow,RequestShutdown);
         if(!busy && DateTime.UtcNow>=retry)Control("start",true);
         if(++tick%5==0)Refresh();
         metrics.Sample(adapter);

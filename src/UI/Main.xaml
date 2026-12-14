@@ -218,6 +218,23 @@
             </Setter>
         </Style>
 
+        <Style x:Key="QuickShutdown" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="{DynamicResource RowHover}" />
+            <Setter Property="Padding" Value="0,6" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="FontSize" Value="11.5" />
+        </Style>
+        <Style x:Key="TimeStep" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Height" Value="15" />
+            <Setter Property="Width" Value="22" />
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+            <Setter Property="FontSize" Value="10" />
+        </Style>
+
         <!-- Windows 11 Fluent 文本框样式 -->
         <Style TargetType="TextBox">
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -267,6 +284,16 @@
             </Setter>
         </Style>
 
+        <Style x:Key="TimeNumber" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="MaxLength" Value="2" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="TextAlignment" Value="Center" />
+            <Setter Property="FontSize" Value="17" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="InputMethod.IsInputMethodEnabled" Value="False" />
+        </Style>
         <!-- Windows 11 Fluent 密码框样式 -->
         <Style TargetType="PasswordBox">
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -648,8 +675,9 @@
                                 </Grid.ColumnDefinitions>
 
                                 <!-- 左侧：常用设置直接展示，改完即自动保存 -->
-                                <StackPanel Grid.Column="0" VerticalAlignment="Top">
-                                    <DockPanel Margin="0,0,0,11">
+                                <Viewbox Grid.Column="0" StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Top">
+                                <StackPanel Width="164">
+                                    <DockPanel Margin="0,0,0,8">
                                         <TextBlock Text="主题" Style="{StaticResource FieldLabelStyle}" DockPanel.Dock="Left" Margin="0,0,8,0" />
                                         <ComboBox Name="Theme" HorizontalAlignment="Stretch">
                                             <ComboBoxItem Content="跟随系统" />
@@ -669,7 +697,74 @@
                                     <CheckBox Name="Tray"
                                               Content="关闭最小化到托盘"
                                               ToolTip="关闭窗口时保留在系统托盘后台运行" />
+                                    <Border Height="1" Margin="0,8,0,5" Background="{DynamicResource CardBorder}" />
+                                    <Grid>
+                                        <CheckBox Name="ShutdownEnabled" Content="定时关机" HorizontalAlignment="Left"
+                                                  ToolTip="按上次选择的时间关机，仅执行一次。取消勾选可取消关机。" />
+                                        <Button Name="ShutdownTime" HorizontalAlignment="Right" Padding="6,3"
+                                                Background="{DynamicResource AccentSoft}" Foreground="{DynamicResource Accent}"
+                                                BorderThickness="0" ToolTip="选择关机时间">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Name="ShutdownTimeText" FontWeight="SemiBold" />
+                                                <TextBlock Text="&#xE70D;" Margin="5,0,0,0" VerticalAlignment="Center"
+                                                           FontFamily="Segoe MDL2 Assets" FontSize="10" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Popup Name="ShutdownPicker" Placement="Bottom" VerticalOffset="4" StaysOpen="False" AllowsTransparency="True">
+                                            <Border Width="246" Style="{StaticResource CardBorderStyle}" CornerRadius="10" Padding="11"
+                                                    TextElement.Foreground="{DynamicResource TextPrimary}">
+                                                <StackPanel Name="ShutdownEditor" KeyboardNavigation.TabNavigation="Cycle">
+                                                    <TextBlock Text="多久后关机" FontWeight="SemiBold" Margin="0,0,0,8" />
+                                                    <UniformGrid Rows="1" Margin="-2,0">
+                                                        <Button Name="After30" Style="{StaticResource QuickShutdown}" Content="30 分钟" Margin="2,0" />
+                                                        <Button Name="After60" Style="{StaticResource QuickShutdown}" Content="1 小时" Margin="2,0" />
+                                                        <Button Name="After120" Style="{StaticResource QuickShutdown}" Content="2 小时" Margin="2,0" />
+                                                        <Button Name="After180" Style="{StaticResource QuickShutdown}" Content="3 小时" Margin="2,0" />
+                                                    </UniformGrid>
+                                                    <Border Height="1" Margin="0,10" Background="{DynamicResource CardBorder}" />
+                                                    <Grid Margin="0,0,0,8">
+                                                        <TextBlock Text="指定时间" FontWeight="SemiBold" />
+                                                        <TextBlock Name="ShutdownDay" HorizontalAlignment="Right" Style="{StaticResource FieldLabelStyle}" />
+                                                    </Grid>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition />
+                                                            <ColumnDefinition Width="16" />
+                                                            <ColumnDefinition />
+                                                            <ColumnDefinition Width="39" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Background="{DynamicResource RowHover}" CornerRadius="6" Padding="2,1">
+                                                            <DockPanel>
+                                                                <StackPanel DockPanel.Dock="Right">
+                                                                    <Button Name="HourUp" Style="{StaticResource TimeStep}" Content="&#xE70E;" AutomationProperties.Name="增加小时" />
+                                                                    <Button Name="HourDown" Style="{StaticResource TimeStep}" Content="&#xE70D;" AutomationProperties.Name="减少小时" />
+                                                                </StackPanel>
+                                                                <TextBox Name="ShutdownHour" Style="{StaticResource TimeNumber}" AutomationProperties.Name="小时" />
+                                                            </DockPanel>
+                                                        </Border>
+                                                        <TextBlock Grid.Column="1" Text=":" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                   Foreground="{DynamicResource TextSecondary}" />
+                                                        <Border Grid.Column="2" Background="{DynamicResource RowHover}" CornerRadius="6" Padding="2,1">
+                                                            <DockPanel>
+                                                                <StackPanel DockPanel.Dock="Right">
+                                                                    <Button Name="MinuteUp" Style="{StaticResource TimeStep}" Content="&#xE70E;" AutomationProperties.Name="增加分钟" />
+                                                                    <Button Name="MinuteDown" Style="{StaticResource TimeStep}" Content="&#xE70D;" AutomationProperties.Name="减少分钟" />
+                                                                </StackPanel>
+                                                                <TextBox Name="ShutdownMinute" Style="{StaticResource TimeNumber}" AutomationProperties.Name="分钟" />
+                                                            </DockPanel>
+                                                        </Border>
+                                                        <Button Grid.Column="3" Name="ApplyShutdown" Style="{StaticResource AccentButtonStyle}" Margin="7,0,0,0"
+                                                                Padding="0" FontFamily="Segoe MDL2 Assets" FontSize="15" Content="&#xE73E;"
+                                                                ToolTip="启用定时关机 (Enter)" AutomationProperties.Name="启用定时关机" />
+                                                    </Grid>
+                                                </StackPanel>
+                                            </Border>
+                                        </Popup>
+                                    </Grid>
+                                    <TextBlock Name="ShutdownRemaining" Foreground="{DynamicResource TextSecondary}" FontSize="11"
+                                               Margin="22,2,0,0" Height="16" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
+                                </Viewbox>
 
                                 <!-- 右侧：内嵌白底 Wi-Fi 二维码（点击放大） -->
                                 <Border Grid.Column="2"

@@ -10,6 +10,7 @@ internal sealed partial class Dashboard
 
     void VerifyWindow(){
         VerifyStatusIcons();
+        VerifyShutdown();
         foreach(string view in new[]{"log","home"}){
             SwitchView(view);
             LayoutContent(864,518);
@@ -84,6 +85,53 @@ internal sealed partial class Dashboard
         if(C<Border>("Toast").Visibility!=Visibility.Visible)throw new Exception("Toast display");
         ShowToast("");
         w.UpdateLayout();
+    }
+
+    void VerifyShutdown(){
+        var midnight=new DateTime(2026,12,15,0,0,0,DateTimeKind.Local);
+        var start=midnight.AddMinutes(-15).ToUniversalTime();
+        var nextMidnight=new ShutdownPlan(0,start);
+        if(nextMidnight.CanArm(start.AddMinutes(14).AddSeconds(1)) || !nextMidnight.CanArm(start.AddMinutes(14)))
+            throw new Exception("Minimum shutdown notice");
+        Box("ShutdownHour").Text="23";
+        Box("ShutdownMinute").Text="59";
+        if(B("HourUp").IsEnabled || B("MinuteUp").IsEnabled)throw new Exception("Upper time limit");
+        Box("ShutdownHour").Text="00";
+        Box("ShutdownMinute").Text="00";
+        if(B("HourDown").IsEnabled || B("MinuteDown").IsEnabled)throw new Exception("Lower time limit");
+        Box("ShutdownMinute").Text="60";
+        if(B("ApplyShutdown").IsEnabled)throw new Exception("Invalid minute");
+        if(new ShutdownPlan(0,start).DueUtc!=midnight.ToUniversalTime() ||
+           new ShutdownPlan(60,midnight.AddHours(1).ToUniversalTime()).DueUtc!=midnight.AddDays(1).AddHours(1).ToUniversalTime())
+            throw new Exception("Next local shutdown time");
+        foreach(int minutes in new[]{30,60,120,180})
+            if(new ShutdownPlan(-minutes,start).DueUtc!=start.AddMinutes(minutes))throw new Exception("Timer duration");
+        if(ShutdownPlan.Valid(-1)||ShutdownPlan.Valid(1440)||Check("ShutdownEnabled").IsChecked==true)
+            throw new Exception("Inactive shutdown defaults");
+        settings.ShutdownChoice=-60;
+        lastCheck=midnight.ToUniversalTime();
+        plan=new ShutdownPlan(0,lastCheck);
+        UpdateShutdown();
+        if(C<TextBlock>("ShutdownRemaining").Text!="剩余 24:00:00")throw new Exception("Full day countdown");
+        RepeatShutdown();
+        if(Check("ShutdownEnabled").IsChecked!=true || Credentials().ShutdownChoice!=-60)throw new Exception("Enable shutdown");
+        int requests=0;
+        Action simulate=()=>requests++;
+        CheckShutdown(plan.DueUtc.AddSeconds(1),simulate);
+        if(plan!=null || requests!=0)throw new Exception("Missed shutdown after sleep");
+        RepeatShutdown();
+        lastCheck=plan.DueUtc.AddSeconds(-1);
+        shutdownAlert=new Window();
+        busy=true;
+        CheckShutdown(plan.DueUtc,simulate);
+        if(plan==null || requests!=0)throw new Exception("Wait for hotspot operation");
+        busy=false;
+        CheckShutdown(plan.DueUtc.AddSeconds(1),simulate);
+        if(plan!=null || requests!=1 || Check("ShutdownEnabled").IsChecked==true)throw new Exception("One-shot shutdown");
+        RepeatShutdown();
+        CancelShutdown();
+        if(plan!=null || Check("ShutdownEnabled").IsChecked==true)throw new Exception("Cancel shutdown");
+        ShowToast("");
     }
 
     void VerifyStatusIcons(){

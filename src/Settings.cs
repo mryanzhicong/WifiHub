@@ -13,6 +13,11 @@ internal sealed class Settings
     public string Ssid="WiFiHub", Password=Generate();
     public bool Login,Auto,HideQr,Tray=true;
     public int Theme;
+    // Negative values are preset durations. Non-negative values are local minutes after midnight.
+    public int ShutdownChoice=23*60+30;
+    public static void SaveShutdownChoice(int choice){
+        using(var key=Registry.CurrentUser.CreateSubKey(Key))key.SetValue("ShutdownChoice",choice);
+    }
     public static string Generate(){
         const string valid="23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
         var bytes=new byte[16];
@@ -30,6 +35,7 @@ internal sealed class Settings
             Login=run!=null && run.GetValue(Item)!=null;
         using(var k=Registry.CurrentUser.OpenSubKey(Key)){
             if(k==null)return;
+            if(k.GetValue("ShutdownChoice") is int choice && ShutdownPlan.Valid(choice))ShutdownChoice=choice;
             string ssid=(string)k.GetValue("SSID");
             byte[] data=(byte[])k.GetValue("Secret");
             if(data==null || ssid==null) return;
