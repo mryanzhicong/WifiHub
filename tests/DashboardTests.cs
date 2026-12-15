@@ -9,7 +9,26 @@ internal sealed partial class Dashboard
     }
 
     void VerifyWindow(){
+        if(B("RepairSharing").Visibility!=Visibility.Collapsed)throw new Exception("Repair hidden by default");
+        running=true;
+        repairId=Guid.NewGuid();
+        Render();
+        if(B("RepairSharing").Visibility!=Visibility.Visible || !B("RepairSharing").IsEnabled)
+            throw new Exception("Orphan repair action");
+        LayoutContent(804,460);
+        if(C<TextBlock>("Hint").ActualWidth<150)throw new Exception("Repair status clipped");
+        running=false;
+        repairId=Guid.Empty;
+        Render();
         VerifyStatusIcons();
+        if(Check("FollowTun").IsChecked!=false || Credentials().Uplink!=UplinkMode.Regular)
+            throw new Exception("Follow TUN default");
+        busy=true;
+        Render();
+        if(Check("FollowTun").IsEnabled)throw new Exception("Follow TUN transition lock");
+        busy=false;
+        Render();
+        if(!Check("FollowTun").IsEnabled)throw new Exception("Follow TUN ready");
         VerifyShutdown();
         foreach(string view in new[]{"log","home"}){
             SwitchView(view);
@@ -135,6 +154,13 @@ internal sealed partial class Dashboard
     }
 
     void VerifyStatusIcons(){
+        var appIcon=w.Icon as System.Windows.Media.Imaging.BitmapFrame;
+        if(appIcon==null || appIcon.PixelWidth!=256 || appIcon.PixelHeight!=256 ||
+            C<Image>("BrandIcon").Source!=appIcon)throw new Exception("Application icon");
+        var pixels=new byte[4];
+        var bgra=new System.Windows.Media.Imaging.FormatConvertedBitmap(appIcon,System.Windows.Media.PixelFormats.Bgra32,null,0);
+        bgra.CopyPixels(new Int32Rect(128,32,1,1),pixels,4,0);
+        if(pixels[3]<240 || pixels[0]<pixels[2]+100)throw new Exception("Blue application icon");
         using(stoppedIcon=new StatusIcon(false))
         using(runningIcon=new StatusIcon(true))
         using(tray=new System.Windows.Forms.NotifyIcon()){
@@ -142,8 +168,8 @@ internal sealed partial class Dashboard
                 running=active;
                 UpdateStatusIcon();
                 var expected=active?runningIcon:stoppedIcon;
-                if(tray.Icon!=expected.Tray || w.Icon!=expected.Window)throw new Exception("Status icon switch");
-                if(expected.Window.PixelWidth!=256 || expected.Window.PixelHeight!=256 || tray.Icon.Width!=32)
+                if(tray.Icon!=expected.Tray || w.Icon!=appIcon)throw new Exception("Status icon switch");
+                if(tray.Icon.Width!=32)
                     throw new Exception("Taskbar and tray icon sizes");
                 using(var bitmap=tray.Icon.ToBitmap()){
                     var pixel=bitmap.GetPixel(16,5);

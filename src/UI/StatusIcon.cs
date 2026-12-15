@@ -2,8 +2,6 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
-using System.Windows.Interop;
-using System.Windows.Media.Imaging;
 
 internal sealed class StatusIcon : IDisposable
 {
@@ -11,22 +9,10 @@ internal sealed class StatusIcon : IDisposable
     static extern bool DestroyIcon(IntPtr handle);
 
     public Icon Tray { get; }
-    public BitmapSource Window { get; }
 
     public StatusIcon(bool running)
     {
         var color = running ? Color.FromArgb(22, 163, 74) : Color.FromArgb(110, 118, 129);
-        // WPF may center a small source in a larger taskbar slot at high DPI.
-        // Supply a large window image and keep the tray's small icon independent.
-        var large = Draw(color, 256);
-        try
-        {
-            Window = Imaging.CreateBitmapSourceFromHIcon(large, System.Windows.Int32Rect.Empty,
-                BitmapSizeOptions.FromEmptyOptions());
-            Window.Freeze();
-        }
-        finally { DestroyIcon(large); }
-
         var small = Draw(color, 32);
         try { using (var icon = Icon.FromHandle(small)) Tray = (Icon)icon.Clone(); }
         finally { DestroyIcon(small); }

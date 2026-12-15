@@ -13,6 +13,15 @@ internal sealed class Settings
     public string Ssid="WiFiHub", Password=Generate();
     public bool Login,Auto,HideQr,Tray=true;
     public int Theme;
+    public UplinkMode Uplink=UplinkMode.Regular;
+    internal static UplinkMode LoadUplink(object saved){
+        // Older builds stored 2 for the former TUN-only option.
+        return saved is int mode && (mode==(int)UplinkMode.Auto || mode==2)
+            ? UplinkMode.Auto : UplinkMode.Regular;
+    }
+    public static void SaveUplink(UplinkMode mode){
+        using(var key=Registry.CurrentUser.CreateSubKey(Key))key.SetValue("Uplink",(int)mode);
+    }
     // Negative values are preset durations. Non-negative values are local minutes after midnight.
     public int ShutdownChoice=23*60+30;
     public static void SaveShutdownChoice(int choice){
@@ -35,6 +44,7 @@ internal sealed class Settings
             Login=run!=null && run.GetValue(Item)!=null;
         using(var k=Registry.CurrentUser.OpenSubKey(Key)){
             if(k==null)return;
+            Uplink=LoadUplink(k.GetValue("Uplink"));
             if(k.GetValue("ShutdownChoice") is int choice && ShutdownPlan.Valid(choice))ShutdownChoice=choice;
             string ssid=(string)k.GetValue("SSID");
             byte[] data=(byte[])k.GetValue("Secret");

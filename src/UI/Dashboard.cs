@@ -37,6 +37,8 @@ internal sealed partial class Dashboard
     StatusIcon stoppedIcon, runningIcon;
     Forms.ToolStripMenuItem trayToggle,trayRestart;
     string adapter,activeName,activeSecret,source,status="开启后自动选择上网连接";
+    Guid repairId;
+    string repairName;
     string warning,loadError,lastQrSsid,lastQrSecret,activeView="home";
     readonly DateTime[] sampleTimes=new DateTime[60];
     int tick,notice;
@@ -103,7 +105,15 @@ internal sealed partial class Dashboard
         metrics=monitor;
         loadError=initialError;
         using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))w=(Window)XamlReader.Load(s);
+        using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("Wifi.ico")){
+            var icons=new IconBitmapDecoder(s,BitmapCreateOptions.None,BitmapCacheOption.OnLoad);
+            w.Icon=icons.Frames.OrderByDescending(frame=>frame.PixelWidth).First();
+            C<Image>("BrandIcon").Source=w.Icon;
+        }
         engine=new Engine(Log);
+        engine.SetUplink(settings.Uplink);
+        Check("FollowTun").IsChecked=settings.Uplink==UplinkMode.Auto;
+        Check("FollowTun").Click+=(s,e)=>Safe(ChangeUplink);
 
         toastTimer.Tick+=(s,e)=>{toastTimer.Stop();C<Border>("Toast").Visibility=Visibility.Collapsed;};
 
@@ -154,6 +164,13 @@ internal sealed partial class Dashboard
 
         Click("StartBtn",()=>Control("start"));
         Click("StopBtn",()=>Control("stop"));
+        Click("RepairSharing",()=>{
+            var id=repairId;
+            if(!running||busy||closing||id==Guid.Empty)return;
+            if(MessageBox.Show(w,"Windows 正在共享「"+repairName+"」，但没有配对的热点。\n\n要撤销这条共享并按当前设置重新共享吗？如果这是其他软件的配置，请选择“否”。",
+                "修复共享",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes &&
+                running && !closing && !closed && id==repairId)Control("repair",false,id);
+        });
         Click("Restart",()=>Control("restart"));
         Click("Exit",Quit);
         Click("Save",()=>SaveCredentials(true));
@@ -346,7 +363,7 @@ internal sealed partial class Dashboard
     }
 
     Settings Credentials(){
-        var next=new Settings{Ssid=Box("Ssid").Text,Password=Secret(),Login=settings.Login,Auto=settings.Auto,Tray=settings.Tray,Theme=settings.Theme,HideQr=settings.HideQr,ShutdownChoice=settings.ShutdownChoice};
+        var next=new Settings{Ssid=Box("Ssid").Text,Password=Secret(),Login=settings.Login,Auto=settings.Auto,Tray=settings.Tray,Theme=settings.Theme,HideQr=settings.HideQr,ShutdownChoice=settings.ShutdownChoice,Uplink=settings.Uplink};
         next.Validate();return next;
     }
 
@@ -490,7 +507,19 @@ internal sealed partial class Dashboard
         return signal.Task;
     }
 
-    async void Control(string op,bool recovery=false){
+    void ChangeUplink(){
+        var picker=Check("FollowTun");
+        var mode=picker.IsChecked==true?UplinkMode.Auto:UplinkMode.Regular;
+        if(mode==settings.Uplink)return;
+        if(busy||closing||closed){picker.IsChecked=settings.Uplink==UplinkMode.Auto;return;}
+        try{Settings.SaveUplink(mode);}
+        catch{picker.IsChecked=settings.Uplink==UplinkMode.Auto;throw;}
+        settings.Uplink=mode;
+        if(running)Control("uplink");
+        else engine.SetUplink(mode);
+    }
+
+    async void Control(string op,bool recovery=false,Guid confirmed=default(Guid)){
         if(busy||closed)return;
         try{
             if(op=="stop" && retry!=DateTime.MaxValue && !running && !needsStop){
@@ -499,6 +528,19 @@ internal sealed partial class Dashboard
             retry=DateTime.MaxValue;
             if(!recovery && (op=="start"||op=="restart"))SaveCredentials(false);
             busy=true;Render();
+            if(op=="uplink"||op=="repair"){
+                Hint(op=="repair"?"正在复核并修复共享…":"正在切换共享网络…",60);
+                var mode=settings.Uplink;
+                try{
+                    if(op=="repair")await Dispatch(()=>engine.RepairSharing(confirmed));
+                    else await Dispatch(()=>engine.SetUplink(mode));
+                    Hint(engine.Status);
+                }finally{
+                    needsStop=engine.CleanupPending;
+                    Sync();
+                }
+                return;
+            }
             Hint(op=="stop"?"正在撤销本次共享并停止热点…":op=="restart"?"正在重启热点…":"正在创建热点并检测网络出口…",60);
             string ssid=settings.Ssid,pass=settings.Password;
             try{
@@ -536,6 +578,8 @@ internal sealed partial class Dashboard
 
     void Sync(){
         running=engine.Running;adapter=engine.AdapterId;source=engine.Source;status=engine.Status;
+        repairId=engine.RepairCandidate?.Id??Guid.Empty;
+        repairName=engine.RepairCandidate?.Name;
         if(!running){uptime.Reset();metrics.Sample(null);activeSecret=null;}
     }
 
@@ -595,7 +639,13 @@ internal sealed partial class Dashboard
 
         Text("State",busy?"处理中...":running?"运行中":pending?"等待恢复":needsStop?"清理待重试":"已停止");
         C<Border>("StateBadge").Background=BrushOf(busy||pending?"#D97706":running?"#16A34A":needsStop?"#DC2626":"#6E7681");
-        Text("Source",running?source:"自动选择");
+        Check("FollowTun").IsEnabled=!busy&&!closing;
+        B("RepairSharing").Visibility=running&&repairId!=Guid.Empty?Visibility.Visible:Visibility.Collapsed;
+        B("RepairSharing").IsEnabled=!busy&&!closing&&!refreshing;
+        var sourceLabel=C<TextBlock>("Source");
+        sourceLabel.Visibility=running?Visibility.Visible:Visibility.Collapsed;
+        sourceLabel.Text=source;
+        sourceLabel.ToolTip=source;
 
         Edited();
         foreach(string field in new[]{"Ssid","Secret","Plain","Random","Reveal"})
@@ -647,7 +697,6 @@ internal sealed partial class Dashboard
     void UpdateStatusIcon(){
         var icon=running?runningIcon:stoppedIcon;
         if(icon==null)return;
-        if(w.Icon!=icon.Window)w.Icon=icon.Window;
         if(tray!=null && tray.Icon!=icon.Tray)tray.Icon=icon.Tray;
     }
 

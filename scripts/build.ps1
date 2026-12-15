@@ -16,7 +16,7 @@ try {
     $references = @($libraries | ForEach-Object { "/r:$fx\$_.dll" })
     $references += 'Devices','Foundation','Security','Networking','System' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
     $options = '/nologo','/noconfig','/nostdlib','/langversion:7.3','/platform:x64','/optimize+',
-        '/deterministic+','/utf8output','/codepage:65001','/resource:src\UI\Main.xaml,Main.xaml'
+        '/deterministic+','/utf8output','/codepage:65001','/resource:src\UI\Main.xaml,Main.xaml','/resource:src\UI\Wifi.ico,Wifi.ico'
     $sources = @(Get-ChildItem -LiteralPath src -Filter '*.cs' -File -Recurse | Sort-Object FullName | ForEach-Object FullName)
     $tests = @(Get-ChildItem -LiteralPath tests -Filter '*.cs' -File | Sort-Object FullName | ForEach-Object FullName)
     $outputDir = Join-Path $root 'dist'
