@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -157,7 +157,7 @@ internal sealed partial class Engine
             try { ReleaseOwned(); } catch (Exception cleanup) { issue += "，清理待重试：" + Explain(cleanup); }
             sharedSource = null;
             Source = "共享未确认";
-            Status = RepairCandidate != null ? "检测到 TUN 共享未配对，请检查后修复" :
+            Status = RepairCandidate != null ? "网络共享未配对，请点击「修复共享」" :
                 issue.Contains("0x80040201") ? "共享失败 (0x80040201)，如使用过 TUN，请重新开启后检查共享" : issue;
             failedSource = next;
             retryAt = DateTime.UtcNow.AddSeconds(20);
@@ -318,7 +318,7 @@ internal sealed partial class Engine
         {
             RepairCandidate = FindOrphan(state, target);
             throw new InvalidOperationException(RepairCandidate == null ? "已有其他网络共享，已保留原配置" :
-                "检测到未配对的 TUN 外网共享 " + RepairCandidate.Name + "，等待用户确认");
+                "检测到未配对的共享 " + RepairCandidate.Name + "，等待用户确认");
         }
         var ids = new[] { upstream.Id, target };
         for (int role = 0; role <= 1; role++)
@@ -399,7 +399,7 @@ internal sealed partial class Engine
     {
         string token = Guid.NewGuid().ToString("N");
         bool repair = repairTarget != Guid.Empty;
-        string command = repair ? token + " repair 0 " + id.ToString("D") + " " + repairTarget.ToString("D") :
+        string command = repair ? token + " repair " + role + " " + id.ToString("D") + " " + repairTarget.ToString("D") :
             token + " " + (enable ? "on" : "off") + " " + role + " " + id.ToString("D") + " " + (int)mode;
         using (var key = Registry.LocalMachine.CreateSubKey(Ledger))
         {
@@ -420,7 +420,7 @@ internal sealed partial class Engine
                         var found = ReadState().SingleOrDefault(c => c.Id == id);
                         if (repair)
                         {
-                            if (worker.ExitCode != 0) throw new InvalidOperationException("未清理 TUN 共享，请重新检查网络状态。代码 0x" + worker.ExitCode.ToString("X8"));
+                            if (worker.ExitCode != 0) throw new InvalidOperationException("未清理共享，请重新检查网络状态。代码 0x" + worker.ExitCode.ToString("X8"));
                             if (found != null && found.Role == -1) return;
                         }
                         else if (found != null && (found.Role == role) == enable && Owned(role) == id) return;
@@ -457,7 +457,7 @@ internal sealed partial class Engine
             var entry = state.Single(c => c.Id == id);
             if (request[1] == "repair")
             {
-                if (role != 0 || !Guid.TryParse(request[4], out Guid hotspot) ||
+                if (role != entry.Role || !Guid.TryParse(request[4], out Guid hotspot) ||
                     FindOrphan(state, hotspot) != entry) return 15;
                 entry.Config.GetType().InvokeMember("DisableSharing", BindingFlags.InvokeMethod, null, entry.Config, null);
             }

@@ -167,7 +167,7 @@ internal sealed partial class Dashboard
         Click("RepairSharing",()=>{
             var id=repairId;
             if(!running||busy||closing||id==Guid.Empty)return;
-            if(MessageBox.Show(w,"Windows 正在共享「"+repairName+"」，但没有配对的热点。\n\n要撤销这条共享并按当前设置重新共享吗？如果这是其他软件的配置，请选择“否”。",
+            if(MessageBox.Show(w,"Windows 中的「"+repairName+"」只有单端共享记录，未配对。\n\n要撤销这条共享并按当前设置重新共享吗？如果这是其他软件的配置，请选择“否”。",
                 "修复共享",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes &&
                 running && !closing && !closed && id==repairId)Control("repair",false,id);
         });

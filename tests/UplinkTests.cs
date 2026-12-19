@@ -72,6 +72,15 @@ internal static class UplinkTests
         tun.Connected=true;
         ap.Role=1;
         if(Engine.OrphanCandidate(state,ap.Id,empty,empty,known)!=null)throw new Exception("Existing ICS pair");
+        tun.Role=-1;
+        if(Engine.OrphanCandidate(state,ap.Id,empty,empty,id=>false)!=ap ||
+           Engine.OrphanCandidate(state,other.Id,empty,empty,known)!=null ||
+           Engine.OrphanCandidate(state,ap.Id,empty,ap.Id,known)!=null ||
+           Engine.OrphanCandidate(new[]{tun,ap,other},ap.Id,empty,empty,known)!=null)
+            throw new Exception("Only the current unpaired hotspot may be repaired");
+        ap.Connected=false;
+        if(Engine.OrphanCandidate(state,ap.Id,empty,empty,known)!=null)
+            throw new Exception("Disconnected hotspot repair");
     }
 
     static void CheckPipe(string command,int expected)
