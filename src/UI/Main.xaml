@@ -690,11 +690,7 @@
                                               ToolTip="程序启动后自动开启热点，无需再次授权" />
                                     <CheckBox Name="Tray"
                                               Content="关闭最小化到托盘"
-                                              Margin="0,0,0,7"
                                               ToolTip="关闭窗口时保留在系统托盘后台运行" />
-                                    <CheckBox Name="FollowTun"
-                                              Content="跟随 TUN"
-                                              ToolTip="勾选后，TUN 接管网络时共享 TUN，关闭后恢复普通网络。取消勾选后只共享宽带、Wi-Fi 或以太网。" />
                                     <Border Height="1" Margin="0,8,0,5" Background="{DynamicResource CardBorder}" />
                                     <Grid>
                                         <CheckBox Name="ShutdownEnabled" Content="定时关机" HorizontalAlignment="Left"

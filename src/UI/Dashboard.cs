@@ -34,7 +34,6 @@ internal sealed partial class Dashboard
     readonly double[] down=new double[60],up=new double[60];
     Settings settings;
     Forms.NotifyIcon tray;
-    StatusIcon stoppedIcon, runningIcon;
     Forms.ToolStripMenuItem trayToggle,trayRestart;
     string adapter,activeName,activeSecret,source,status="开启后自动选择上网连接";
     Guid repairId;
@@ -111,9 +110,6 @@ internal sealed partial class Dashboard
             C<Image>("BrandIcon").Source=w.Icon;
         }
         engine=new Engine(Log);
-        engine.SetUplink(settings.Uplink);
-        Check("FollowTun").IsChecked=settings.Uplink==UplinkMode.Auto;
-        Check("FollowTun").Click+=(s,e)=>Safe(ChangeUplink);
 
         toastTimer.Tick+=(s,e)=>{toastTimer.Stop();C<Border>("Toast").Visibility=Visibility.Collapsed;};
 
@@ -363,7 +359,7 @@ internal sealed partial class Dashboard
     }
 
     Settings Credentials(){
-        var next=new Settings{Ssid=Box("Ssid").Text,Password=Secret(),Login=settings.Login,Auto=settings.Auto,Tray=settings.Tray,Theme=settings.Theme,HideQr=settings.HideQr,ShutdownChoice=settings.ShutdownChoice,Uplink=settings.Uplink};
+        var next=new Settings{Ssid=Box("Ssid").Text,Password=Secret(),Login=settings.Login,Auto=settings.Auto,Tray=settings.Tray,Theme=settings.Theme,HideQr=settings.HideQr,ShutdownChoice=settings.ShutdownChoice};
         next.Validate();return next;
     }
 
@@ -464,7 +460,12 @@ internal sealed partial class Dashboard
         }
     }
 
-    void SetupTray(){
+    static System.Drawing.Icon LoadTrayIcon(){
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Wifi.ico"))
+            return new System.Drawing.Icon(stream,32,32);
+    }
+
+    void SetupTray(System.Drawing.Icon icon){
         var menu=new Forms.ContextMenuStrip();
         menu.Items.Add("显示主界面",null,(s,e)=>Show());
         trayToggle=new Forms.ToolStripMenuItem("开启热点",null,(s,e)=>Safe(()=>Control(running||needsStop||retry!=DateTime.MaxValue?"stop":"start")));
@@ -475,20 +476,19 @@ internal sealed partial class Dashboard
         cancelTimer.Visible=false;
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("退出并停止热点",null,(s,e)=>Quit());
-        tray=new Forms.NotifyIcon{ContextMenuStrip=menu};
+        tray=new Forms.NotifyIcon{Icon=icon,ContextMenuStrip=menu};
         tray.DoubleClick+=(s,e)=>Show();
         Render();
         tray.Visible=true;
     }
 
     public void Run(Application app,string[] args){
-        using(stoppedIcon=new StatusIcon(false))
-        using(runningIcon=new StatusIcon(true))
-            RunWindow(app,args);
+        using(var icon=LoadTrayIcon())
+            RunWindow(app,args,icon);
     }
 
-    void RunWindow(Application app,string[] args){
-        SetupTray();
+    void RunWindow(Application app,string[] args,System.Drawing.Icon icon){
+        SetupTray(icon);
         SystemEvents.UserPreferenceChanged+=ThemeChanged;
         var thread=new Thread(()=>{foreach(var action in commands.GetConsumingEnumerable())action();}){IsBackground=true};
         thread.SetApartmentState(ApartmentState.MTA);thread.Start();
@@ -507,18 +507,6 @@ internal sealed partial class Dashboard
         return signal.Task;
     }
 
-    void ChangeUplink(){
-        var picker=Check("FollowTun");
-        var mode=picker.IsChecked==true?UplinkMode.Auto:UplinkMode.Regular;
-        if(mode==settings.Uplink)return;
-        if(busy||closing||closed){picker.IsChecked=settings.Uplink==UplinkMode.Auto;return;}
-        try{Settings.SaveUplink(mode);}
-        catch{picker.IsChecked=settings.Uplink==UplinkMode.Auto;throw;}
-        settings.Uplink=mode;
-        if(running)Control("uplink");
-        else engine.SetUplink(mode);
-    }
-
     async void Control(string op,bool recovery=false,Guid confirmed=default(Guid)){
         if(busy||closed)return;
         try{
@@ -528,12 +516,10 @@ internal sealed partial class Dashboard
             retry=DateTime.MaxValue;
             if(!recovery && (op=="start"||op=="restart"))SaveCredentials(false);
             busy=true;Render();
-            if(op=="uplink"||op=="repair"){
-                Hint(op=="repair"?"正在复核并修复共享…":"正在切换共享网络…",60);
-                var mode=settings.Uplink;
+            if(op=="repair"){
+                Hint("正在复核并修复共享…",60);
                 try{
-                    if(op=="repair")await Dispatch(()=>engine.RepairSharing(confirmed));
-                    else await Dispatch(()=>engine.SetUplink(mode));
+                    await Dispatch(()=>engine.RepairSharing(confirmed));
                     Hint(engine.Status);
                 }finally{
                     needsStop=engine.CleanupPending;
@@ -639,7 +625,6 @@ internal sealed partial class Dashboard
 
         Text("State",busy?"处理中...":running?"运行中":pending?"等待恢复":needsStop?"清理待重试":"已停止");
         C<Border>("StateBadge").Background=BrushOf(busy||pending?"#D97706":running?"#16A34A":needsStop?"#DC2626":"#6E7681");
-        Check("FollowTun").IsEnabled=!busy&&!closing;
         B("RepairSharing").Visibility=running&&repairId!=Guid.Empty?Visibility.Visible:Visibility.Collapsed;
         B("RepairSharing").IsEnabled=!busy&&!closing&&!refreshing;
         var sourceLabel=C<TextBlock>("Source");
@@ -684,7 +669,6 @@ internal sealed partial class Dashboard
         }
         B("SaveNote").IsEnabled=Peers.SelectedItem!=null;
 
-        UpdateStatusIcon();
         if(tray!=null){
             string tip=running?"澄空热点 · ↓ "+Size(metrics.DownRate)+"/s ↑ "+Size(metrics.UpRate)+"/s":"澄空热点 · 已停止";
             tray.Text=tip.Length>63?tip.Substring(0,63):tip;
@@ -692,12 +676,6 @@ internal sealed partial class Dashboard
             trayToggle.Enabled=!busy;
             trayRestart.Enabled=running&&!busy;
         }
-    }
-
-    void UpdateStatusIcon(){
-        var icon=running?runningIcon:stoppedIcon;
-        if(icon==null)return;
-        if(tray!=null && tray.Icon!=icon.Tray)tray.Icon=icon.Tray;
     }
 
     void InspectSample(double x){

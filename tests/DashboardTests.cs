@@ -21,14 +21,7 @@ internal sealed partial class Dashboard
         repairId=Guid.Empty;
         Render();
         VerifyStatusIcons();
-        if(Check("FollowTun").IsChecked!=false || Credentials().Uplink!=UplinkMode.Regular)
-            throw new Exception("Follow TUN default");
-        busy=true;
-        Render();
-        if(Check("FollowTun").IsEnabled)throw new Exception("Follow TUN transition lock");
-        busy=false;
-        Render();
-        if(!Check("FollowTun").IsEnabled)throw new Exception("Follow TUN ready");
+        if(w.FindName("FollowTun")!=null)throw new Exception("Obsolete uplink control");
         VerifyShutdown();
         foreach(string view in new[]{"log","home"}){
             SwitchView(view);
@@ -161,23 +154,34 @@ internal sealed partial class Dashboard
         var bgra=new System.Windows.Media.Imaging.FormatConvertedBitmap(appIcon,System.Windows.Media.PixelFormats.Bgra32,null,0);
         bgra.CopyPixels(new Int32Rect(128,32,1,1),pixels,4,0);
         if(pixels[3]<240 || pixels[0]<pixels[2]+100)throw new Exception("Blue application icon");
-        using(stoppedIcon=new StatusIcon(false))
-        using(runningIcon=new StatusIcon(true))
-        using(tray=new System.Windows.Forms.NotifyIcon()){
-            foreach(bool active in new[]{false,true,false}){
-                running=active;
-                UpdateStatusIcon();
-                var expected=active?runningIcon:stoppedIcon;
-                if(tray.Icon!=expected.Tray || w.Icon!=appIcon)throw new Exception("Status icon switch");
-                if(tray.Icon.Width!=32)
-                    throw new Exception("Taskbar and tray icon sizes");
-                using(var bitmap=tray.Icon.ToBitmap()){
-                    var pixel=bitmap.GetPixel(16,5);
-                    if(pixel.A<240 || (pixel.G>pixel.R+60)!=active)throw new Exception("Status icon color");
+        using(var icon=LoadTrayIcon())
+        using(tray=new System.Windows.Forms.NotifyIcon{Icon=icon})
+        using(trayToggle=new System.Windows.Forms.ToolStripMenuItem())
+        using(trayRestart=new System.Windows.Forms.ToolStripMenuItem()){
+            if(icon.Width!=32 || icon.Height!=32)throw new Exception("Tray icon size");
+            // Check the actual HICON. Framework Icon.ToBitmap misreads PNG-compressed ICO frames.
+            using(var handleIcon=System.Drawing.Icon.FromHandle(tray.Icon.Handle))
+            using(var bitmap=handleIcon.ToBitmap()){
+                var frame=System.Linq.Enumerable.Single(appIcon.Decoder.Frames,f=>f.PixelWidth==32);
+                var reference=new System.Windows.Media.Imaging.FormatConvertedBitmap(frame,System.Windows.Media.PixelFormats.Bgra32,null,0);
+                var data=new byte[32*32*4];
+                reference.CopyPixels(data,32*4,0);
+                for(int y=0;y<32;y++)for(int x=0;x<32;x++){
+                    var pixel=bitmap.GetPixel(x,y);
+                    int i=(y*32+x)*4;
+                    if(pixel.A!=data[i+3] || (pixel.A==255 &&
+                        (pixel.B!=data[i] || pixel.G!=data[i+1] || pixel.R!=data[i+2])))
+                        throw new Exception("Tray and application icons differ");
                 }
             }
+            foreach(bool active in new[]{false,true,false}){
+                running=active;
+                Render();
+                if(tray.Icon!=icon || w.Icon!=appIcon || tray.Text.Contains("已停止")==active)
+                    throw new Exception("Tray icon and status tooltip");
+            }
         }
-        tray=null;runningIcon=stoppedIcon=null;
+        tray=null;trayToggle=trayRestart=null;
     }
 
     void LayoutContent(int width,int height){

@@ -5,13 +5,8 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 
-internal enum UplinkMode { Auto, Regular }
-
 internal static class Uplink
 {
-    [DllImport("iphlpapi.dll", ExactSpelling=true)]
-    static extern uint GetBestRoute(uint destination, uint source, [Out] uint[] row);
-
     [DllImport("iphlpapi.dll", ExactSpelling=true)]
     static extern uint GetIpForwardTable([Out] byte[] table, ref uint size, int sort);
 
@@ -62,62 +57,86 @@ internal static class Uplink
             description.IndexOf("TAP-Windows",StringComparison.OrdinalIgnoreCase)>=0;
     }
 
-    internal static bool Allowed(NetworkInterfaceType type,string description,UplinkMode mode)
+    // MIB_IF_ROW2 on Windows x64. Only the index, identity and flags are needed.
+    [StructLayout(LayoutKind.Explicit, Size=1352)]
+    struct InterfaceRow
     {
-        if(description.IndexOf("Wi-Fi Direct",StringComparison.OrdinalIgnoreCase)>=0 ||
-           type==NetworkInterfaceType.Loopback)return false;
-        if(IsTun(type,description))return mode!=UplinkMode.Regular;
-        return type==NetworkInterfaceType.Ppp || type==NetworkInterfaceType.Ethernet ||
-            type==NetworkInterfaceType.Wireless80211 || type==NetworkInterfaceType.GigabitEthernet;
+        [FieldOffset(8)] public uint Index;
+        [FieldOffset(12)] public Guid Id;
+        [FieldOffset(1152)] public byte Flags;
     }
 
-    // Only a default or a matched pair of split defaults identifies an Internet uplink.
-    // A host route or an isolated corporate subnet cannot nominate a shared interface.
-    internal static uint Select(Route[] routes,Dictionary<uint,bool> candidates,UplinkMode mode,Route best)
+    [DllImport("iphlpapi.dll", ExactSpelling=true)]
+    static extern uint GetIfEntry2(ref InterfaceRow row);
+
+    // RASCONNW through szDeviceName (Windows supports earlier structure sizes).
+    [StructLayout(LayoutKind.Sequential, Pack=4, CharSet=CharSet.Unicode)]
+    struct DialConnection
     {
-        var usable=routes.Where(r=>candidates.ContainsKey(r.Index) &&
-            (mode==UplinkMode.Auto || !candidates[r.Index])).ToArray();
-        var defaults=usable.Where(r=>r.Mask==0 && r.Destination==0).OrderBy(r=>r.Metric).ToArray();
-        var splits=usable.Where(r=>r.Mask==128 && r.Destination==0 && candidates[r.Index] &&
-            usable.Any(other=>other.Index==r.Index && other.Mask==128 && other.Destination==128))
-            .OrderBy(r=>r.Metric).ToArray();
-        if(mode==UplinkMode.Auto){
-            if(best.Mask==0 && best.Destination==0 && defaults.Any(r=>r.Index==best.Index))return best.Index;
-            if(best.Mask==128 && best.Destination==0 && splits.Any(r=>r.Index==best.Index))return best.Index;
-            return 0;
+        public int Size;
+        public IntPtr Handle;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=257)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=17)] public string DeviceType;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=129)] public string DeviceName;
+    }
+
+    [DllImport("rasapi32.dll", ExactSpelling=true)]
+    static extern uint RasEnumConnectionsW([In, Out] DialConnection[] rows, ref int bytes, out int count);
+
+    static bool IsBroadband(string name)
+    {
+        int size=Marshal.SizeOf(typeof(DialConnection));
+        var rows=new DialConnection[1];
+        for(int i=0;i<3;i++){
+            rows[0].Size=size;
+            int bytes=rows.Length*size;
+            uint result=RasEnumConnectionsW(rows,ref bytes,out int count);
+            if(result==603 && bytes>rows.Length*size && bytes<=1024*size){
+                rows=new DialConnection[(bytes+size-1)/size];
+                continue;
+            }
+            return result==0 && rows.Take(count).Any(r=>
+                string.Equals(r.DeviceType,"PPPoE",StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(r.Name,name,StringComparison.OrdinalIgnoreCase));
         }
-        return defaults.Length==0?0:defaults[0].Index;
+        return false;
     }
 
-    internal static NetworkInterface Resolve(UplinkMode mode)
+    internal static bool Allowed(NetworkInterfaceType type,string description,bool hardware,bool broadband)
+    {
+        if(type==NetworkInterfaceType.Ppp)return broadband;
+        if(!hardware || IsTun(type,description) ||
+           description.IndexOf("Wi-Fi Direct",StringComparison.OrdinalIgnoreCase)>=0)return false;
+        return type==NetworkInterfaceType.Ethernet || type==NetworkInterfaceType.Wireless80211 ||
+            type==NetworkInterfaceType.GigabitEthernet;
+    }
+
+    internal static uint Select(Route[] routes,ICollection<uint> candidates)
+    {
+        return routes.Where(r=>r.Mask==0 && r.Destination==0 && candidates.Contains(r.Index))
+            .OrderBy(r=>r.Metric).ThenBy(r=>r.Index).Select(r=>r.Index).FirstOrDefault();
+    }
+
+    internal static NetworkInterface Resolve()
     {
         var routes=ReadRoutes();
-        var row=new uint[14];
-        // Local lookups only. A DNS host override must not mask the system default.
-        if(mode==UplinkMode.Auto){
-            bool found=false;
-            foreach(uint destination in new uint[]{0x01010101,0x08080808,0x09090909,0x04030240}){
-                if(GetBestRoute(destination,0,row)!=0 || (row[1]!=0 && row[1]!=128))continue;
-                found=true;
-                break;
-            }
-            if(!found)return null;
-        }
         var interfaces=new Dictionary<uint,NetworkInterface>();
-        var candidates=new Dictionary<uint,bool>();
         foreach(var n in NetworkInterface.GetAllNetworkInterfaces()){
-            if(n.OperationalStatus!=OperationalStatus.Up || !n.Supports(NetworkInterfaceComponent.IPv4) ||
-               !Allowed(n.NetworkInterfaceType,n.Description,mode))continue;
+            if(n.OperationalStatus!=OperationalStatus.Up || !n.Supports(NetworkInterfaceComponent.IPv4))continue;
             try{
                 var p=n.GetIPProperties();
                 if(!p.UnicastAddresses.Any(a=>a.Address.AddressFamily==AddressFamily.InterNetwork))continue;
                 uint index=(uint)p.GetIPv4Properties().Index;
-                if(index==0)continue;
-                interfaces[index]=n;
-                candidates[index]=IsTun(n.NetworkInterfaceType,n.Description);
+                if(index==0 || !routes.Any(r=>r.Index==index && r.Mask==0 && r.Destination==0))continue;
+                var row=new InterfaceRow{Index=index};
+                bool ppp=n.NetworkInterfaceType==NetworkInterfaceType.Ppp;
+                bool hardware=!ppp && GetIfEntry2(ref row)==0 && (row.Flags & 1)!=0 &&
+                    Guid.TryParse(n.Id,out Guid id) && row.Id==id;
+                if(Allowed(n.NetworkInterfaceType,n.Description,hardware,ppp && IsBroadband(n.Name)))
+                    interfaces[index]=n;
             }catch(NetworkInformationException){}
         }
-        uint selected=Select(routes,candidates,mode,new Route{Index=row[4],Destination=row[0],Mask=row[1]});
+        uint selected=Select(routes,interfaces.Keys);
         return selected==0?null:interfaces[selected];
     }
 }

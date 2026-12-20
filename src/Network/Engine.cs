@@ -19,11 +19,24 @@ internal sealed partial class Engine
     private WiFiDirectAdvertisementPublisher publisher;
     private volatile string radioError;
     private string sharedSource;
-    // A removed TUN can return with its old ICS public role. Keep the proof
-    // local to this publisher lifetime, never trust an arbitrary orphan at startup.
-    private Guid verifiedTun, detachedTun;
+    private bool pendingChange;
+    private string pendingSource;
+
+    // Confirm a change on the next poll before tearing down a working pair.
+    internal bool WaitForStableSource(string current, string next)
+    {
+        if (current == null || current == next || (pendingChange && pendingSource == next))
+        {
+            pendingChange = false;
+            pendingSource = null;
+            return false;
+        }
+        pendingChange = true;
+        pendingSource = next;
+        return true;
+    }
+
     private DateTime retryAt, verifyAt;
-    private string failedSource;
     private string previousIssue;
     public string Source { get; private set; } = "未连接";
     public string AdapterId { get; private set; }
@@ -40,15 +53,6 @@ internal sealed partial class Engine
             n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 &&
             n.OperationalStatus == OperationalStatus.Up &&
             n.Description.IndexOf("Wi-Fi Direct", StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
-    }
-
-    private UplinkMode mode;
-    public void SetUplink(UplinkMode value)
-    {
-        if (!Enum.IsDefined(typeof(UplinkMode), value)) throw new ArgumentOutOfRangeException(nameof(value));
-        mode = value;
-        retryAt = verifyAt = DateTime.MinValue;
-        if (Running) Refresh();
     }
 
     public void Start(string ssid, string password)
@@ -116,12 +120,12 @@ internal sealed partial class Engine
             Stop();
             throw new InvalidOperationException("热点已被系统中断。" + radioError);
         }
-        string next = null;
         try
         {
-            var source = Uplink.Resolve(mode);
-            next = source == null ? null : source.Id;
-            if (DateTime.UtcNow < retryAt && !ShouldRetryNow(mode, failedSource, next)) return;
+            if (DateTime.UtcNow < retryAt) return;
+            var source = Uplink.Resolve();
+            string next = source?.Id;
+            if (WaitForStableSource(sharedSource, next)) return;
             RepairCandidate = null;
             if (next != sharedSource || previousIssue != null)
             {
@@ -132,7 +136,7 @@ internal sealed partial class Engine
             {
                 if (previousIssue == null && verifyAt == DateTime.MinValue) ReleaseOwned();
                 Source = "仅局域网";
-                Status = mode == UplinkMode.Regular ? "未检测到可共享的宽带、Wi-Fi 或以太网" : "未检测到可用的 IPv4 网络";
+                Status = "未检测到可共享的宽带、Wi-Fi 或以太网";
             }
             else
             {
@@ -142,14 +146,12 @@ internal sealed partial class Engine
                     sharedSource = next;
                     verifyAt = DateTime.UtcNow.AddSeconds(30);
                 }
-                Source = Uplink.IsTun(source.NetworkInterfaceType,source.Description) ? "TUN" :
-                         source.NetworkInterfaceType == NetworkInterfaceType.Ppp ? "PPPoE 宽带" :
+                Source = source.NetworkInterfaceType == NetworkInterfaceType.Ppp ? "PPPoE 宽带" :
                          source.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ? "Wi-Fi" : "以太网";
                 Status = "已开启网络共享 · " + source.Name;
             }
             previousIssue = null;
             retryAt = DateTime.MinValue;
-            failedSource = null;
         }
         catch (Exception e)
         {
@@ -159,17 +161,10 @@ internal sealed partial class Engine
             Source = "共享未确认";
             Status = RepairCandidate != null ? "网络共享未配对，请点击「修复共享」" :
                 issue.Contains("0x80040201") ? "共享失败 (0x80040201)，如使用过 TUN，请重新开启后检查共享" : issue;
-            failedSource = next;
             retryAt = DateTime.UtcNow.AddSeconds(20);
             if (issue != previousIssue) log("共享将在 20 秒后重试。"+issue);
             previousIssue = issue;
         }
-    }
-
-    internal static bool ShouldRetryNow(UplinkMode selection, string failed, string next)
-    {
-        return selection == UplinkMode.Auto && !string.IsNullOrEmpty(next) &&
-            !string.Equals(failed, next, StringComparison.OrdinalIgnoreCase);
     }
 
     public void Stop()
@@ -182,9 +177,7 @@ internal sealed partial class Engine
         finally
         {
             var current = publisher;
-            FinishTunHandle(false);
             publisher = null;
-            verifiedTun = detachedTun = Guid.Empty;
             RepairCandidate = null;
             Running = false;
             sharedSource = null;
@@ -270,50 +263,12 @@ internal sealed partial class Engine
         }
     }
 
-    internal static bool MatchesDetachedTun(IEnumerable<Connection> state, Guid detached, Guid target)
-    {
-        if (detached == Guid.Empty || detached == target || target == Guid.Empty) return false;
-        var active = state.Where(c => c.Role >= 0).ToArray();
-        return active.Length == 1 && active[0].Id == detached && active[0].Role == 0;
-    }
-
-    internal static bool CanResumeTun(IEnumerable<Connection> state, Guid detached, Guid source, Guid target)
-    {
-        return detached == source && MatchesDetachedTun(state, detached, target) &&
-            state.Any(c => c.Id == source && c.Role == 0 && c.Connected) &&
-            state.Any(c => c.Id == target && c.Role == -1 && c.Connected);
-    }
-
-    internal static bool KeepDetachedClaim(bool released, Connection[] current, Guid id, Guid target)
-    {
-        // The original public role can reappear before the tunnel reports connected.
-        // Retain the identifier only. CanResumeTun must still recheck both endpoints.
-        return !released && id != Guid.Empty && target != Guid.Empty && id != target &&
-            (!current.Any(c => c.Role >= 0) || MatchesDetachedTun(current, id, target));
-    }
-
-    internal static bool WasDetached(Guid verified, Guid owned, Connection entry)
-    {
-        return verified != Guid.Empty && owned == verified &&
-            (entry == null || (entry.Id == owned && !entry.Connected && entry.Role == -1));
-    }
-
     private void EnsureShared(NetworkInterface source, Guid target)
     {
         var state = ReadState();
-        if (detachedTun != Guid.Empty && state.Any(c => c.Role >= 0 && c.Id != Owned(c.Role)) &&
-            !MatchesDetachedTun(state, detachedTun, target)) detachedTun = Guid.Empty;
         var upstream = FindSource(state, source);
         if (upstream == null || !state.Any(c => c.Id == target))
             throw new InvalidOperationException("ICS 暂未识别所选出口或热点接口");
-        bool tun = Uplink.IsTun(source.NetworkInterfaceType, source.Description);
-        if (tun && Owned(0) == Guid.Empty && Owned(1) == Guid.Empty &&
-            CanResumeTun(state, detachedTun, upstream.Id, target))
-        {
-            Record(0, upstream.Id);
-            detachedTun = Guid.Empty;
-            log("已识别本次热点断开后重新出现的 TUN 共享，正在恢复热点端");
-        }
         if (state.Any(c => c.Role >= 0 && c.Id != Owned(c.Role)))
         {
             RepairCandidate = FindOrphan(state, target);
@@ -332,29 +287,21 @@ internal sealed partial class Engine
         var after = ReadState();
         if (!after.Any(c => c.Id == target && c.Role == 1) || !after.Any(c => c.Id == upstream.Id && c.Role == 0))
             throw new InvalidOperationException("共享状态校验失败");
-        verifiedTun = tun ? upstream.Id : Guid.Empty;
-        if (tun) KeepTunHandle(upstream.Id, target);
-        if (upstream.Id == detachedTun) detachedTun = Guid.Empty;
         if (sharedSource == null) log("已核对 ICS 共享出口 " + source.Name + " 与热点接口");
     }
 
     private void ReleaseOwned()
     {
         CleanupPending = true;
-        if (Owned(0) == Guid.Empty && Owned(1) == Guid.Empty && detachedTun == Guid.Empty) { CleanupPending=false; return; }
+        if (Owned(0) == Guid.Empty && Owned(1) == Guid.Empty) { CleanupPending=false; return; }
         var active = ReadState();
         if (active.Any(c => c.Role >= 0 && Owned(c.Role) != c.Id))
         {
-            FinishTunHandle(false);
-            bool returning = Running && detachedTun != Guid.Empty &&
-                MatchesDetachedTun(active, detachedTun, new Guid(AdapterId));
-            verifiedTun = Guid.Empty;
-            if (!returning) detachedTun = Guid.Empty;
             // An external tool has taken over. Never tear down a different pairing.
             Record(0, Guid.Empty);
             Record(1, Guid.Empty);
             CleanupPending=false;
-            if (!returning) log("检测到其他共享配置，已保留当前网络设置");
+            log("检测到其他共享配置，已保留当前网络设置");
             return;
         }
         foreach (int role in new[] { 1, 0 })
@@ -364,14 +311,6 @@ internal sealed partial class Engine
                 Guid id = Owned(role);
                 if (id == Guid.Empty) continue;
                 var entry = ReadState().SingleOrDefault(c => c.Id == id);
-                if (role == 0 && Running && WasDetached(verifiedTun, id, entry))
-                {
-                    bool released = FinishTunHandle(true);
-                    detachedTun = KeepDetachedClaim(released, ReadState().ToArray(), id, new Guid(AdapterId))
-                        ? id : Guid.Empty;
-                    Record(role, Guid.Empty);
-                    continue;
-                }
                 if (entry == null)
                 {
                     log("共享接口已离线，已停止管理该接口");
@@ -383,13 +322,9 @@ internal sealed partial class Engine
             }
             catch (Exception e)
             {
-                // Keep the helper and public ownership for a retry if the private
-                // role has not been released. The helper refuses out-of-order writes.
                 throw new InvalidOperationException("部分共享清理失败：" + Explain(e), e);
             }
         }
-        FinishTunHandle(false);
-        verifiedTun = Guid.Empty;
         CleanupPending=false;
     }
 
@@ -400,7 +335,7 @@ internal sealed partial class Engine
         string token = Guid.NewGuid().ToString("N");
         bool repair = repairTarget != Guid.Empty;
         string command = repair ? token + " repair " + role + " " + id.ToString("D") + " " + repairTarget.ToString("D") :
-            token + " " + (enable ? "on" : "off") + " " + role + " " + id.ToString("D") + " " + (int)mode;
+            token + " " + (enable ? "on" : "off") + " " + role + " " + id.ToString("D");
         using (var key = Registry.LocalMachine.CreateSubKey(Ledger))
         {
             key.SetValue("Request", command);
@@ -444,11 +379,11 @@ internal sealed partial class Engine
             {
                 if (key == null) return 3;
                 request = (key.GetValue("Request", "") as string).Split(' ');
-                if (request.Length != 5 || request[0] != args[1] ||
-                    (request[1] != "on" && request[1] != "off" && request[1] != "hold" && request[1] != "repair")) return 4;
+                if (request.Length < 2 || request[0] != args[1] ||
+                    request.Length != (request[1] == "repair" ? 5 : 4) ||
+                    (request[1] != "on" && request[1] != "off" && request[1] != "repair")) return 4;
                 key.DeleteValue("Request");
             }
-            if (request[1] == "hold") return HoldTun(request);
             bool enable = request[1] == "on";
             int role = int.Parse(request[2]);
             Guid id = Guid.Parse(request[3]);
@@ -464,8 +399,7 @@ internal sealed partial class Engine
             else if (enable)
             {
                 if (entry.Role != -1 || Owned(role) != Guid.Empty || state.Any(c => c.Role >= 0 && Owned(c.Role) != c.Id)) return 6;
-                if (!int.TryParse(request[4], out int selected) || !Enum.IsDefined(typeof(UplinkMode), selected)) return 7;
-                var upstream = FindSource(state, Uplink.Resolve((UplinkMode)selected));
+                var upstream = FindSource(state, Uplink.Resolve());
                 var target = Hotspots().Single();
                 if (upstream == null || (role == 0 ? upstream.Id != id : new Guid(target.Id) != id || upstream.Role != 0)) return 7;
                 // Write ahead so even a COM crash leaves a recoverable ownership marker.
